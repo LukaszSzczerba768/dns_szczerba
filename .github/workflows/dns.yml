@@ -1,0 +1,225 @@
+# CI/CD serwera DNS (BIND) firmy SzczerbaNet.
+#
+#   testy (CI)  - runnery GitHub: macierz named-checkconf/named-checkzone, kontrola SOA, hadolint
+#   budowanie   - runner GitHub: obraz z tagiem unikalnym b<przebieg>-<commit> (+ latest / wersja)
+#   wdrozenia   - self-hosted: TEST (test_szczerba), PROD (prod_szczerba, po zatwierdzeniu)
+#
+# Bezpieczenstwo (repozytorium publiczne): zadania na self-hosted runnerach wykonuja sie wylacznie
+# dla push do main i harmonogramu (warunki "if" ponizej), nigdy dla pull_request.
+#
+# | zdarzenie            | testy | budowanie                 | TEST | PROD                |
+# | pull_request do main |   x   |   -                       |  -   |  -                  |
+# | push na inna galaz   |   x   |   -                       |  -   |  -                  |
+# | push do main         |   x   |   tag unikalny + latest   |  x   |  x po zatwierdzeniu |
+# | tag Git v*.*.*       |   x   |   tag unikalny + wersja   |  -   |  -                  |
+# | harmonogram          |   x   |   tag unikalny + latest   |  x   |  -                  |
+#                                    (bez cache, swiezy obraz bazowy)
+name: DNS CI/CD
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*.*.*']
+    # filtr sciezek dotyczy tylko galezi (dla tagow GitHub go nie stosuje)
+    paths:
+      - 'bind-config/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker-compose.yml'
+      - '.github/**'
+  pull_request:
+    branches: [main]
+  schedule:
+    # co tydzien: poniedzialek 03:17 UTC - przebudowa z poprawkami obrazu bazowego
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+# jeden przebieg naraz dla danej galezi/tagu/PR; nowszy PR anuluje starszy
+concurrency:
+  group: dns-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ---------------------------------------------------------------- CI
+  testy:
+    name: Test ${{ matrix.nazwa }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nazwa: named-checkconf
+            polecenie: checkconf
+          - nazwa: strefa szczerba.lan
+            polecenie: checkzone
+            strefa: szczerba.lan
+            plik: db.szczerba.lan
+          - nazwa: strefa 56.168.192.in-addr.arpa
+            polecenie: checkzone
+            strefa: 56.168.192.in-addr.arpa
+            plik: db.56.168.192
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Instalacja narzedzi BIND
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bind9-utils >/dev/null
+          named-checkconf -v
+
+      - name: named-checkconf (konfiguracja i strefy w strukturze /etc/bind)
+        if: matrix.polecenie == 'checkconf'
+        run: |
+          mkdir -p chroot/etc/bind chroot/var/cache/bind
+          cp bind-config/* chroot/etc/bind/
+          sudo named-checkconf -z -t "$PWD/chroot" /etc/bind/named.conf
+
+      - name: named-checkzone ${{ matrix.strefa }}
+        if: matrix.polecenie == 'checkzone'
+        run: named-checkzone "${{ matrix.strefa }}" "bind-config/${{ matrix.plik }}"
+
+  soa:
+    name: Kontrola numeru seryjnego SOA
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Instalacja narzedzi BIND
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bind9-utils >/dev/null
+
+      - name: Porownanie numerow seryjnych
+        env:
+          ZDARZENIE: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_REF: ${{ github.base_ref }}
+          PRZED: ${{ github.event.before }}
+        run: bash .github/skrypty/kontrola_soa.sh
+
+  hadolint:
+    name: Analiza Dockerfile (hadolint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: hadolint (GitHub Marketplace)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+          format: tty
+      - name: Podsumowanie analizy
+        run: echo "hadolint - Dockerfile bez ostrzezen (prog bledu - warning)"
+
+  # ---------------------------------------------------------------- CD
+  budowanie:
+    name: Budowanie i publikacja obrazu
+    needs: [testy, soa, hadolint]
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+      || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    outputs:
+      obraz: ${{ steps.tagi.outputs.obraz }}
+      tag: ${{ steps.tagi.outputs.tag }}
+    env:
+      OBRAZ: ${{ vars.DOCKERHUB_LOGIN }}/dns_szczerba
+      HARMONOGRAM: ${{ github.event_name == 'schedule' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Logowanie do Docker Hub (token z sekretow)
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_LOGIN }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Wyznaczenie tagow obrazu
+        id: tagi
+        run: |
+          TAG="b${GITHUB_RUN_NUMBER}-$(git rev-parse --short=7 HEAD)"
+          LISTA="$OBRAZ:$TAG"
+          ISTNIEJE=false
+          # ponowienie przebiegu (re-run) ma ten sam numer - tagu unikalnego nie nadpisujemy
+          if docker manifest inspect "$OBRAZ:$TAG" >/dev/null 2>&1; then
+            ISTNIEJE=true
+            echo "Obraz $OBRAZ:$TAG juz istnieje (ponowienie przebiegu) - zostanie uzyty bez ponownej publikacji."
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            LISTA="$LISTA,$OBRAZ:latest"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            WERSJA="${GITHUB_REF_NAME#v}"
+            git fetch --quiet origin main
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::Tag $GITHUB_REF_NAME wskazuje commit spoza galezi main - publikacja wersji zablokowana."
+              exit 1
+            fi
+            if docker manifest inspect "$OBRAZ:$WERSJA" >/dev/null 2>&1; then
+              echo "::error::Wersja $WERSJA juz istnieje w Docker Hub - ponowna publikacja wersji jest niedozwolona."
+              exit 1
+            fi
+            LISTA="$LISTA,$OBRAZ:$WERSJA"
+          fi
+          {
+            echo "obraz=$OBRAZ"
+            echo "tag=$TAG"
+            echo "lista=$LISTA"
+            echo "istnieje=$ISTNIEJE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tagi do publikacji: $LISTA"
+
+      - name: Konfiguracja docker buildx
+        if: steps.tagi.outputs.istnieje != 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Budowanie i publikacja (cache GitHub Actions; harmonogram - bez cache, swiezy obraz bazowy)
+        if: steps.tagi.outputs.istnieje != 'true'
+        uses: docker/build-push-action@v6
+        env:
+          BUILDKIT_PROGRESS: plain
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.tagi.outputs.lista }}
+          pull: ${{ env.HARMONOGRAM == 'true' }}
+          no-cache: ${{ env.HARMONOGRAM == 'true' }}
+          cache-from: ${{ env.HARMONOGRAM != 'true' && 'type=gha' || '' }}
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=dns_szczerba
+
+      - name: Przekazanie tagu unikalnego do kolejnych zadan (outputs)
+        run: |
+          echo "outputs.obraz = ${{ steps.tagi.outputs.obraz }}"
+          echo "outputs.tag   = ${{ steps.tagi.outputs.tag }}"
+          echo "### Obraz: \`${{ steps.tagi.outputs.obraz }}:${{ steps.tagi.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  wdrozenie_test:
+    name: TEST
+    needs: budowanie
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
+    uses: ./.github/workflows/wdrozenie.yml
+    with:
+      srodowisko: Testowe
+      runner: test_szczerba
+      obraz: ${{ needs.budowanie.outputs.obraz }}
+      tag: ${{ needs.budowanie.outputs.tag }}
+
+  wdrozenie_prod:
+    name: PROD
+    needs: [budowanie, wdrozenie_test]
+    # harmonogram wdraza tylko na TEST; na PROD obraz z harmonogramu trafia recznie (reczne_wdrozenie.yml)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    uses: ./.github/workflows/wdrozenie.yml
+    with:
+      srodowisko: Produkcyjne
+      runner: prod_szczerba
+      obraz: ${{ needs.budowanie.outputs.obraz }}
+      tag: ${{ needs.budowanie.outputs.tag }}
