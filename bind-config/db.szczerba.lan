@@ -9,13 +9,14 @@
 ; który przechowuje odpowiedzi w swojej pamięci podręcznej.
 $TTL 300
 @   IN  SOA ns1.szczerba.lan. admin.szczerba.lan. (
-            2026112801 ; Serial
+            2026112802 ; Serial
             3600       ; Refresh
             600        ; Retry
             604800     ; Expire
             60 )       ; Negative Cache TTL
 ;
 @           IN  NS      ns1.szczerba.lan.
+@           IN  TXT     "SzczerbaNet - strefa wewnetrzna (Lukasz Szczerba)"
 ;
 ; Serwer DNS (produkcyjny)
 ns1         IN  A       192.168.56.14
