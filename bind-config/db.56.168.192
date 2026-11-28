@@ -1,0 +1,19 @@
+; Strefa odwrotna 56.168.192.in-addr.arpa (sieć 192.168.56.0/24)
+;
+; UWAGA: przy KAŻDEJ zmianie tego pliku należy zwiększyć numer seryjny (Serial)!
+$TTL 300
+@   IN  SOA ns1.szczerba.lan. admin.szczerba.lan. (
+            2026112801 ; Serial
+            3600       ; Refresh
+            600        ; Retry
+            604800     ; Expire
+            60 )       ; Negative Cache TTL
+;
+@                   IN  NS      ns1.szczerba.lan.
+;
+; Ostatni oktet adresu IP -> nazwa hosta
+11	IN  PTR     jenkins.szczerba.lan.
+12	IN  PTR     agent.szczerba.lan.
+13	IN  PTR     test.szczerba.lan.
+14	IN  PTR     prod.szczerba.lan.
+15	IN  PTR     agh.szczerba.lan.
