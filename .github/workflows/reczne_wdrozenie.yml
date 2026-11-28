@@ -1,0 +1,62 @@
+# Reczne wdrozenie ISTNIEJACEGO obrazu (bez ponownego budowania) - wycofanie zmian
+# oraz promocja obrazu z przebudowy wedlug harmonogramu.
+#   - na TEST mozna wdrozyc dowolny istniejacy obraz z tagiem unikalnym,
+#   - na PROD wylacznie obraz wczesniej wdrozony i przetestowany na TEST (przebieg wskazany
+#     w dokumentacji); srodowisko Produkcyjne nadal wymaga zatwierdzenia recenzenta,
+#   - przywrocony obraz moze miec nizszy numer seryjny SOA - przy wycofaniu to zamierzony wyjatek.
+name: Reczne wdrozenie istniejacego obrazu DNS
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag unikalny istniejacego obrazu (np. b12-1a2b3c4)
+        required: true
+        type: string
+      srodowisko:
+        description: Srodowisko docelowe
+        required: true
+        type: choice
+        options:
+          - Testowe
+          - Produkcyjne
+        default: Testowe
+
+permissions:
+  contents: read
+
+jobs:
+  sprawdzenie:
+    name: Sprawdzenie obrazu ${{ inputs.tag }}
+    # self-hosted runnery tylko z galezi main (srodowiska i tak sa ograniczone do main)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      obraz: ${{ steps.obraz.outputs.obraz }}
+    env:
+      OBRAZ: ${{ vars.DOCKERHUB_LOGIN }}/dns_szczerba
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Weryfikacja tagu i istnienia obrazu
+        id: obraz
+        run: |
+          if [[ ! "$TAG" =~ ^b[0-9]+-[0-9a-f]{7}$ ]]; then
+            echo "::error::'$TAG' nie jest tagiem unikalnym (b<przebieg>-<commit>); latest i wersje nie sa wdrazane."
+            exit 1
+          fi
+          if ! docker manifest inspect "$OBRAZ:$TAG" >/dev/null 2>&1; then
+            echo "::error::Obraz $OBRAZ:$TAG nie istnieje w Docker Hub."
+            exit 1
+          fi
+          echo "Obraz $OBRAZ:$TAG istnieje - wdrozenie na: ${{ inputs.srodowisko }} (bez ponownego budowania)."
+          echo "obraz=$OBRAZ" >> "$GITHUB_OUTPUT"
+
+  wdrozenie:
+    name: Wdrozenie
+    needs: sprawdzenie
+    uses: ./.github/workflows/wdrozenie.yml
+    with:
+      srodowisko: ${{ inputs.srodowisko }}
+      runner: ${{ inputs.srodowisko == 'Produkcyjne' && 'prod_szczerba' || 'test_szczerba' }}
+      obraz: ${{ needs.sprawdzenie.outputs.obraz }}
+      tag: ${{ inputs.tag }}
