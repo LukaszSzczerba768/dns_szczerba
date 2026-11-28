@@ -1,0 +1,56 @@
+# Wdrozenie wskazanego obrazu DNS na TEST lub PROD wraz z testem po wdrozeniu.
+# Przeplyw wielokrotnego uzytku (workflow_call): wywoluja go przeplyw CI/CD (dns.yml)
+# oraz reczne wdrozenie istniejacego obrazu (reczne_wdrozenie.yml) - logika jest w jednym miejscu.
+name: Wdrozenie obrazu DNS
+
+on:
+  workflow_call:
+    inputs:
+      srodowisko:
+        description: Srodowisko GitHub (Testowe / Produkcyjne)
+        required: true
+        type: string
+      runner:
+        description: Etykieta self-hosted runnera (test_szczerba / prod_szczerba)
+        required: true
+        type: string
+      obraz:
+        description: Nazwa obrazu w Docker Hub
+        required: true
+        type: string
+      tag:
+        description: Tag unikalny obrazu (b<przebieg>-<commit>)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  wdrozenie:
+    name: Wdrozenie i test (${{ inputs.srodowisko }})
+    runs-on: [self-hosted, "${{ inputs.runner }}"]
+    environment: ${{ inputs.srodowisko }}
+    # jedno wdrozenie naraz na dane srodowisko; kolejne czeka (nie przerywamy trwajacego)
+    concurrency:
+      group: wdrozenie-dns-${{ inputs.srodowisko }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    env:
+      OBRAZ: ${{ inputs.obraz }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Pobranie repozytorium (docker-compose.yml, skrypt testu)
+        uses: actions/checkout@v5
+
+      - name: Wdrozenie obrazu ${{ inputs.obraz }}:${{ inputs.tag }}
+        run: |
+          docker compose pull
+          docker compose up -d --remove-orphans
+          docker compose ps
+
+      - name: Test po wdrozeniu (A, PTR, numer seryjny SOA)
+        env:
+          SERWER: ${{ vars.SERWER_DNS }}
+          IP_PROD: ${{ vars.IP_PROD }}
+        run: bash .github/skrypty/test_dns.sh
