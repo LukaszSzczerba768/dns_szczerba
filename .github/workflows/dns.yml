@@ -112,8 +112,13 @@ jobs:
           dockerfile: Dockerfile
           failure-threshold: warning
           format: tty
-      - name: Podsumowanie analizy
-        run: echo "hadolint - Dockerfile bez ostrzezen (prog bledu - warning)"
+      - name: Raport analizy (wersja hadolint, wyjatki w Dockerfile, wynik)
+        run: |
+          docker run --rm hadolint/hadolint:latest-debian hadolint --version
+          echo "Wyjatki zadeklarowane w Dockerfile:"
+          grep -n 'hadolint ignore' Dockerfile || echo "  (brak)"
+          docker run --rm -i hadolint/hadolint:latest-debian hadolint --failure-threshold warning --format tty - < Dockerfile \
+            && echo "Wynik: brak ostrzezen i bledow (prog bledu: warning)"
 
   # ---------------------------------------------------------------- CD
   budowanie:
