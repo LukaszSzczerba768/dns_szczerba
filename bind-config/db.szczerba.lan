@@ -32,3 +32,4 @@ agh         IN  A       192.168.56.15
 www         IN  A       192.168.56.14
 www-test    IN  A       192.168.56.13
 intranet    IN  A       192.168.56.14
+nowy        IN  A       192.168.56.14
