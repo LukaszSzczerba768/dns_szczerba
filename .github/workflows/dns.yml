@@ -1,6 +1,7 @@
 # CI/CD serwera DNS (BIND) firmy SzczerbaNet.
 #
-#   testy (CI)  - runnery GitHub: macierz named-checkconf/named-checkzone, kontrola SOA, hadolint
+#   testy (CI)  - runnery GitHub: macierz named-checkconf/named-checkzone, kontrola SOA, hadolint,
+#                 skan sekretow w calej historii (gitleaks)
 #   budowanie   - runner GitHub: obraz z tagiem unikalnym b<przebieg>-<commit> (+ latest / wersja)
 #   wdrozenia   - self-hosted: TEST (test_szczerba), PROD (prod_szczerba, po zatwierdzeniu)
 #
@@ -120,10 +121,33 @@ jobs:
           docker run --rm -i hadolint/hadolint:latest-debian hadolint --failure-threshold warning --format tty - < Dockerfile \
             && echo "Wynik: brak ostrzezen i bledow (prog bledu: warning)"
 
+  gitleaks:
+    name: Skan sekretow (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # cala historia - wyciek w starszym commicie tez ma zatrzymac potok
+          fetch-depth: 0
+
+      - name: Instalacja gitleaks (wydanie z GitHub, weryfikacja sumy SHA-256)
+        env:
+          W: 8.30.1
+        run: |
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${W}/gitleaks_${W}_linux_x64.tar.gz"
+          curl -fsSLO "https://github.com/gitleaks/gitleaks/releases/download/v${W}/gitleaks_${W}_checksums.txt"
+          grep " gitleaks_${W}_linux_x64.tar.gz\$" "gitleaks_${W}_checksums.txt" | sha256sum -c -
+          tar xzf "gitleaks_${W}_linux_x64.tar.gz" gitleaks
+          rm -f gitleaks_*
+          ./gitleaks version
+
+      - name: Skan calej historii repozytorium (wartosci w raporcie zamaskowane)
+        run: ./gitleaks git --redact --verbose --exit-code 1 .
+
   # ---------------------------------------------------------------- CD
   budowanie:
     name: Budowanie i publikacja obrazu
-    needs: [testy, soa, hadolint]
+    needs: [testy, soa, hadolint, gitleaks]
     if: >-
       (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
       || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
