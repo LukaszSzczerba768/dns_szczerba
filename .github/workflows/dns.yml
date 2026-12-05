@@ -3,6 +3,7 @@
 #   testy (CI)  - runnery GitHub: macierz named-checkconf/named-checkzone, kontrola SOA, hadolint,
 #                 skan sekretow w calej historii (gitleaks)
 #   budowanie   - runner GitHub: obraz z tagiem unikalnym b<przebieg>-<commit> (+ latest / wersja)
+#   wydanie     - runner GitHub: GitHub Release dla tagu v*.*.* (notatki generowane z historii)
 #   wdrozenia   - self-hosted: TEST (test_szczerba), PROD (prod_szczerba, po zatwierdzeniu)
 #
 # Bezpieczenstwo (repozytorium publiczne): zadania na self-hosted runnerach wykonuja sie wylacznie
@@ -229,6 +230,38 @@ jobs:
           echo "outputs.obraz = ${{ steps.tagi.outputs.obraz }}"
           echo "outputs.tag   = ${{ steps.tagi.outputs.tag }}"
           echo "### Obraz: \`${{ steps.tagi.outputs.obraz }}:${{ steps.tagi.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  wydanie:
+    name: GitHub Release
+    needs: budowanie
+    # wydanie tylko dla tagu wersji v*.*.* (budowanie sprawdzilo, ze tag wskazuje commit z main)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OBRAZ: ${{ needs.budowanie.outputs.obraz }}
+      TAG: ${{ needs.budowanie.outputs.tag }}
+    steps:
+      - name: Utworzenie wydania ${{ github.ref_name }} (notatki z historii zmian)
+        run: |
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Wydanie $GITHUB_REF_NAME juz istnieje (ponowienie przebiegu) - bez zmian."
+            exit 0
+          fi
+          WERSJA="${GITHUB_REF_NAME#v}"
+          {
+            echo "Obraz serwera DNS (BIND) firmy SzczerbaNet w Docker Hub:"
+            echo
+            echo "- \`$OBRAZ:$WERSJA\` (wersja)"
+            echo "- \`$OBRAZ:$TAG\` (tag unikalny tego przebiegu)"
+            echo
+            echo "Wdrozenie na TEST/PROD: przeplyw *Reczne wdrozenie istniejacego obrazu DNS* z tagiem \`$TAG\`."
+          } > notatki.md
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "dns_szczerba $GITHUB_REF_NAME" --notes-file notatki.md --generate-notes
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
 
   wdrozenie_test:
     name: TEST
