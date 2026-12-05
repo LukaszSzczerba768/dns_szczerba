@@ -1,5 +1,9 @@
 # Serwer DNS firmy SzczerbaNet (repozytorium `dns_szczerba`)
 
+[![DNS CI/CD (main)](https://github.com/LukaszSzczerba768/dns_szczerba/actions/workflows/dns.yml/badge.svg?branch=main)](https://github.com/LukaszSzczerba768/dns_szczerba/actions/workflows/dns.yml?query=branch%3Amain)
+[![Ręczne wdrożenie](https://github.com/LukaszSzczerba768/dns_szczerba/actions/workflows/reczne_wdrozenie.yml/badge.svg)](https://github.com/LukaszSzczerba768/dns_szczerba/actions/workflows/reczne_wdrozenie.yml)
+[![Wydanie](https://img.shields.io/github/v/release/LukaszSzczerba768/dns_szczerba)](https://github.com/LukaszSzczerba768/dns_szczerba/releases)
+
 Autorytatywny serwer DNS (BIND 9) w kontenerze Docker dla strefy `szczerba.lan` oraz
 strefy odwrotnej `56.168.192.in-addr.arpa`. Przepływy GitHub Actions są częścią
 projektu do samodzielnego wykonania.
