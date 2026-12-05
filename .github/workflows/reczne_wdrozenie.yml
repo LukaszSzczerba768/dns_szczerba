@@ -1,10 +1,12 @@
 # Reczne wdrozenie ISTNIEJACEGO obrazu (bez ponownego budowania) - wycofanie zmian
 # oraz promocja obrazu z przebudowy wedlug harmonogramu.
 #   - na TEST mozna wdrozyc dowolny istniejacy obraz z tagiem unikalnym,
-#   - na PROD wylacznie obraz wczesniej wdrozony i przetestowany na TEST (przebieg wskazany
-#     w dokumentacji); srodowisko Produkcyjne nadal wymaga zatwierdzenia recenzenta,
+#   - na PROD wylacznie obraz wczesniej wdrozony i przetestowany na TEST - sprawdzane automatycznie
+#     w historii przebiegow (zadanie "sprawdzenie"); srodowisko Produkcyjne nadal wymaga zatwierdzenia,
 #   - przywrocony obraz moze miec nizszy numer seryjny SOA - przy wycofaniu to zamierzony wyjatek.
 name: Reczne wdrozenie istniejacego obrazu DNS
+# tytul przebiegu jest zrodlem dowodu "wdrozony na Testowe" dla pozniejszej promocji na PROD
+run-name: Reczne wdrozenie ${{ inputs.tag }} na ${{ inputs.srodowisko }}
 
 on:
   workflow_dispatch:
@@ -31,6 +33,9 @@ jobs:
     # self-hosted runnery tylko z galezi main (srodowiska i tak sa ograniczone do main)
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       obraz: ${{ steps.obraz.outputs.obraz }}
     env:
@@ -50,6 +55,35 @@ jobs:
           fi
           echo "Obraz $OBRAZ:$TAG istnieje - wdrozenie na: ${{ inputs.srodowisko }} (bez ponownego budowania)."
           echo "obraz=$OBRAZ" >> "$GITHUB_OUTPUT"
+
+      - name: Czy obraz przeszedl wdrozenie i test na TEST (tylko dla Produkcyjne)
+        if: inputs.srodowisko == 'Produkcyjne'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Zrodla dowodu (historia przebiegow GitHub Actions, nie deklaracja uzytkownika):
+          #  1) przebieg dns.yml o numerze i commicie z tagu b<numer>-<commit> z udanym zadaniem "(Testowe)"
+          #     (wdrozenie + test A/PTR/SOA na TEST),
+          #  2) udane reczne wdrozenie tego samego tagu na Testowe (tytul przebiegu ponizej, run-name).
+          NUMER="${TAG#b}"; NUMER="${NUMER%%-*}"; KOMMIT="${TAG##*-}"
+          ZRODLO=""
+          for ID in $(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/dns.yml/runs?per_page=100" \
+                        --jq ".workflow_runs[] | select(.run_number == $NUMER and (.head_sha | startswith(\"$KOMMIT\"))) | .id"); do
+            OK=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ID/jobs?per_page=100" \
+                   --jq '[.jobs[] | select((.name | contains("(Testowe)")) and .conclusion == "success")] | length')
+            if [ "$OK" -gt 0 ]; then ZRODLO="przebieg DNS CI/CD #$NUMER (run $ID)"; fi
+          done
+          if [ -z "$ZRODLO" ]; then
+            ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/reczne_wdrozenie.yml/runs?status=success&per_page=100" \
+                   --jq ".workflow_runs[] | select(.display_title == \"Reczne wdrozenie $TAG na Testowe\") | .id" | head -1)
+            if [ -n "$ID" ]; then ZRODLO="reczne wdrozenie na Testowe (run $ID)"; fi
+          fi
+          if [ -z "$ZRODLO" ]; then
+            echo "::error::Obraz $OBRAZ:$TAG nie przeszedl wdrozenia i testu na TEST - wdrozenie na PROD zablokowane."
+            exit 1
+          fi
+          echo "Obraz $OBRAZ:$TAG przetestowany na TEST: $ZRODLO - mozna wdrazac na PROD (po zatwierdzeniu)."
+          echo "### Obraz \`$OBRAZ:$TAG\` przetestowany na TEST: $ZRODLO" >> "$GITHUB_STEP_SUMMARY"
 
   wdrozenie:
     name: Wdrozenie
